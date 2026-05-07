@@ -1,5 +1,9 @@
 "use server";
 
+import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { extname, join } from "node:path";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { prisma } from "@/app/lib/prisma";
@@ -22,10 +26,25 @@ const dashboardPaths = [
   "/payments",
 ];
 
+const allowedJobFileExtensions = new Set([
+  ".dst",
+  ".emb",
+  ".pes",
+  ".pdf",
+  ".png",
+  ".jpg",
+  ".jpeg",
+]);
+
 function refreshApp() {
   for (const path of dashboardPaths) {
     revalidatePath(path);
   }
+}
+
+function refreshJob(jobId: string) {
+  refreshApp();
+  revalidatePath(`/jobs/${jobId}`);
 }
 
 function textValue(formData: FormData, key: string) {
@@ -120,6 +139,21 @@ async function assertMachineCanReceiveJob(
   if (machine?.status === "MAINTENANCE") {
     throw new Error(`${machine.name} is in maintenance mode.`);
   }
+}
+
+function safeStoredName(originalName: string) {
+  const extension = extname(originalName).toLowerCase();
+  const baseName = originalName
+    .slice(0, originalName.length - extension.length)
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+
+  return `${Date.now()}-${randomUUID()}-${baseName || "job-file"}${extension}`;
+}
+
+function uploadPathFromStoredName(jobId: string, storedName: string) {
+  return `/uploads/jobs/${jobId}/${storedName}`;
 }
 
 export async function createCustomer(formData: FormData) {
@@ -261,6 +295,70 @@ export async function updateJob(id: string, formData: FormData) {
 export async function deleteJob(id: string) {
   await prisma.job.delete({ where: { id } });
   refreshApp();
+}
+
+export async function uploadJobFile(jobId: string, formData: FormData) {
+  const uploadedFile = formData.get("file");
+
+  if (!(uploadedFile instanceof File) || uploadedFile.size === 0) {
+    throw new Error("Choose a file to upload.");
+  }
+
+  const extension = extname(uploadedFile.name).toLowerCase();
+
+  if (!allowedJobFileExtensions.has(extension)) {
+    throw new Error("Supported job files are DST, EMB, PES, PDF, PNG, and JPG.");
+  }
+
+  const job = await prisma.job.findUnique({
+    where: { id: jobId },
+    select: { id: true },
+  });
+
+  if (!job) {
+    throw new Error("Job not found.");
+  }
+
+  const storedName = safeStoredName(uploadedFile.name);
+  const uploadDirectory = join(process.cwd(), "public", "uploads", "jobs", jobId);
+  const publicPath = uploadPathFromStoredName(jobId, storedName);
+
+  await mkdir(uploadDirectory, { recursive: true });
+  await writeFile(
+    join(uploadDirectory, storedName),
+    Buffer.from(await uploadedFile.arrayBuffer()),
+  );
+
+  await prisma.jobFile.create({
+    data: {
+      jobId,
+      originalName: uploadedFile.name,
+      storedName,
+      mimeType: uploadedFile.type || "application/octet-stream",
+      size: uploadedFile.size,
+      path: publicPath,
+    },
+  });
+
+  refreshJob(jobId);
+}
+
+export async function deleteJobFile(id: string) {
+  const jobFile = await prisma.jobFile.findUnique({ where: { id } });
+
+  if (!jobFile) {
+    return;
+  }
+
+  await prisma.jobFile.delete({ where: { id } });
+
+  const relativePath = jobFile.path.replace(/^\/+/, "");
+
+  if (relativePath.startsWith("uploads/jobs/")) {
+    await unlink(join(process.cwd(), "public", relativePath)).catch(() => {});
+  }
+
+  refreshJob(jobFile.jobId);
 }
 
 export async function updateJobStatus(

@@ -113,12 +113,28 @@ model Job {
   machineId    String?
   machine      Machine?  @relation(fields: [machineId], references: [id], onDelete: SetNull)
   materials    JobMaterial[]
+  files        JobFile[]
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
   @@index([orderId])
   @@index([machineId])
   @@index([status])
+}
+
+model JobFile {
+  id           String   @id @default(cuid())
+  jobId        String
+  job          Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  originalName String
+  storedName   String
+  mimeType     String
+  size         Int
+  path         String   @unique
+  createdAt    DateTime @default(now())
+
+  @@index([jobId])
+  @@index([createdAt])
 }
 
 model Machine {

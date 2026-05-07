@@ -199,12 +199,20 @@ function JobCard({ job }: { job: WorkflowJob }) {
       </div>
 
       <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
-        <Link
-          href={`/jobs/${job.id}/edit`}
-          className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-100"
-        >
-          Edit
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href={`/jobs/${job.id}`}
+            className="rounded-md border border-emerald-200 px-3 py-1.5 text-sm font-medium text-emerald-700 transition hover:bg-emerald-50"
+          >
+            Files
+          </Link>
+          <Link
+            href={`/jobs/${job.id}/edit`}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-100"
+          >
+            Edit
+          </Link>
+        </div>
         <DeleteButton action={deleteJob.bind(null, job.id)} />
       </div>
     </article>
