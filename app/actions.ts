@@ -225,6 +225,20 @@ export async function deleteJob(id: string) {
   refreshApp();
 }
 
+export async function updateJobStatus(
+  id: string,
+  status: (typeof JOB_STATUS_OPTIONS)[number],
+) {
+  const nextStatus = JOB_STATUS_OPTIONS.includes(status) ? status : "NEW";
+
+  await prisma.job.update({
+    where: { id },
+    data: { status: nextStatus },
+  });
+
+  refreshApp();
+}
+
 export async function createMachine(formData: FormData) {
   await prisma.machine.create({
     data: {
