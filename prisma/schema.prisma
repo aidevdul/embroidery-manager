@@ -1,0 +1,165 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../app/generated/prisma"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum JobStatus {
+  NEW
+  ARTWORK
+  DIGITIZING
+  APPROVAL
+  MATERIAL_READY
+  QUEUED
+  RUNNING
+  QC
+  PACKED
+  DELIVERED
+  CANCELLED
+}
+
+enum MachineStatus {
+  AVAILABLE
+  RUNNING
+  MAINTENANCE
+  OFFLINE
+}
+
+enum OrderStatus {
+  OPEN
+  IN_PROGRESS
+  READY
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  BANK_TRANSFER
+  CHECK
+  OTHER
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+model Customer {
+  id        String   @id @default(cuid())
+  name      String
+  email     String?  @unique
+  phone     String?
+  company   String?
+  address   String?
+  notes     String?
+  orders    Order[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([name])
+}
+
+model Order {
+  id          String      @id @default(cuid())
+  orderNumber String      @unique
+  title       String
+  description String?
+  dueDate     DateTime?
+  status      OrderStatus @default(OPEN)
+  totalAmount Decimal     @default(0) @db.Decimal(10, 2)
+  customerId  String
+  customer    Customer    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  jobs        Job[]
+  payments    Payment[]
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@index([customerId])
+  @@index([status])
+}
+
+model Job {
+  id           String    @id @default(cuid())
+  name         String
+  garmentType  String?
+  designName   String?
+  quantity     Int       @default(1)
+  stitchCount  Int?
+  threadColors String?
+  status       JobStatus @default(NEW)
+  notes        String?
+  startedAt    DateTime?
+  completedAt  DateTime?
+  orderId      String
+  order        Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  machineId    String?
+  machine      Machine?  @relation(fields: [machineId], references: [id], onDelete: SetNull)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([orderId])
+  @@index([machineId])
+  @@index([status])
+}
+
+model Machine {
+  id           String        @id @default(cuid())
+  number       Int           @unique
+  name         String        @unique
+  model        String?
+  serialNumber String?       @unique
+  status       MachineStatus @default(AVAILABLE)
+  notes        String?
+  jobs         Job[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+}
+
+model InventoryItem {
+  id           String   @id @default(cuid())
+  sku          String?  @unique
+  name         String
+  category     String
+  color        String?
+  unit         String   @default("pcs")
+  quantity     Int      @default(0)
+  reorderLevel Int      @default(0)
+  unitCost     Decimal  @default(0) @db.Decimal(10, 2)
+  supplier     String?
+  notes        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([name])
+  @@index([category])
+}
+
+model Payment {
+  id        String        @id @default(cuid())
+  amount    Decimal       @db.Decimal(10, 2)
+  method    PaymentMethod @default(CASH)
+  status    PaymentStatus @default(PAID)
+  paidAt    DateTime?     @default(now())
+  reference String?
+  notes     String?
+  orderId   String
+  order     Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  @@index([orderId])
+  @@index([status])
+}
