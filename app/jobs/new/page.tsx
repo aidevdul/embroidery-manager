@@ -26,10 +26,12 @@ export default async function NewJobPage() {
     label: `${order.orderNumber} - ${order.customer.name} - ${order.title}`,
   }));
 
-  const machineOptions = machines.map((machine) => ({
-    value: machine.id,
-    label: `${machine.number}. ${machine.name}`,
-  }));
+  const machineOptions = machines
+    .filter((machine) => machine.status !== "MAINTENANCE")
+    .map((machine) => ({
+      value: machine.id,
+      label: `${machine.number}. ${machine.name}`,
+    }));
 
   return (
     <div className="space-y-6">

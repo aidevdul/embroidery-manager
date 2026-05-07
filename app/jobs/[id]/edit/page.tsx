@@ -37,10 +37,18 @@ export default async function EditJobPage({
     label: `${order.orderNumber} - ${order.customer.name} - ${order.title}`,
   }));
 
-  const machineOptions = machines.map((machine) => ({
-    value: machine.id,
-    label: `${machine.number}. ${machine.name}`,
-  }));
+  const machineOptions = machines
+    .filter(
+      (machine) =>
+        machine.status !== "MAINTENANCE" || machine.id === job.machineId,
+    )
+    .map((machine) => ({
+      value: machine.id,
+      label:
+        machine.status === "MAINTENANCE"
+          ? `${machine.number}. ${machine.name} (maintenance)`
+          : `${machine.number}. ${machine.name}`,
+    }));
 
   return (
     <div className="space-y-6">

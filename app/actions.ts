@@ -92,6 +92,35 @@ function enumValue<T extends readonly string[]>(
     : fallback;
 }
 
+async function assertMachineCanReceiveJob(
+  machineId: string | null,
+  existingJobId?: string,
+) {
+  if (!machineId) {
+    return;
+  }
+
+  if (existingJobId) {
+    const existingJob = await prisma.job.findUnique({
+      where: { id: existingJobId },
+      select: { machineId: true },
+    });
+
+    if (existingJob?.machineId === machineId) {
+      return;
+    }
+  }
+
+  const machine = await prisma.machine.findUnique({
+    where: { id: machineId },
+    select: { name: true, status: true },
+  });
+
+  if (machine?.status === "MAINTENANCE") {
+    throw new Error(`${machine.name} is in maintenance mode.`);
+  }
+}
+
 export async function createCustomer(formData: FormData) {
   await prisma.customer.create({
     data: {
@@ -172,6 +201,10 @@ export async function deleteOrder(id: string) {
 }
 
 export async function createJob(formData: FormData) {
+  const machineId = textValue(formData, "machineId");
+
+  await assertMachineCanReceiveJob(machineId);
+
   await prisma.job.create({
     data: {
       name: requiredText(formData, "name"),
@@ -187,7 +220,7 @@ export async function createJob(formData: FormData) {
       startedAt: dateValue(formData, "startedAt"),
       completedAt: dateValue(formData, "completedAt"),
       orderId: requiredText(formData, "orderId"),
-      machineId: textValue(formData, "machineId"),
+      machineId,
     },
   });
 
@@ -196,6 +229,10 @@ export async function createJob(formData: FormData) {
 }
 
 export async function updateJob(id: string, formData: FormData) {
+  const machineId = textValue(formData, "machineId");
+
+  await assertMachineCanReceiveJob(machineId, id);
+
   await prisma.job.update({
     where: { id },
     data: {
@@ -212,7 +249,7 @@ export async function updateJob(id: string, formData: FormData) {
       startedAt: dateValue(formData, "startedAt"),
       completedAt: dateValue(formData, "completedAt"),
       orderId: requiredText(formData, "orderId"),
-      machineId: textValue(formData, "machineId"),
+      machineId,
     },
   });
 
@@ -234,6 +271,180 @@ export async function updateJobStatus(
   await prisma.job.update({
     where: { id },
     data: { status: nextStatus },
+  });
+
+  refreshApp();
+}
+
+const machineJobStatuses = [
+  "RUNNING",
+  "QUEUED",
+  "MATERIAL_READY",
+  "APPROVAL",
+  "DIGITIZING",
+  "ARTWORK",
+  "NEW",
+  "PACKED",
+] as const;
+
+async function findMachineJob(
+  machineId: string,
+  statuses: readonly (typeof JOB_STATUS_OPTIONS)[number][],
+) {
+  return prisma.job.findFirst({
+    where: {
+      machineId,
+      status: { in: [...statuses] },
+    },
+    orderBy: [{ order: { dueDate: "asc" } }, { updatedAt: "asc" }],
+  });
+}
+
+export async function startMachineJob(machineId: string) {
+  const machine = await prisma.machine.findUnique({
+    where: { id: machineId },
+    select: { status: true },
+  });
+
+  if (!machine || machine.status === "MAINTENANCE") {
+    return;
+  }
+
+  const job =
+    (await findMachineJob(machineId, ["RUNNING"])) ??
+    (await findMachineJob(machineId, machineJobStatuses));
+
+  if (!job) {
+    return;
+  }
+
+  await prisma.$transaction([
+    prisma.job.update({
+      where: { id: job.id },
+      data: {
+        status: "RUNNING",
+        startedAt: job.startedAt ?? new Date(),
+        completedAt: null,
+      },
+    }),
+    prisma.machine.update({
+      where: { id: machineId },
+      data: { status: "RUNNING" },
+    }),
+  ]);
+
+  refreshApp();
+}
+
+export async function pauseMachineJob(machineId: string) {
+  const job = await findMachineJob(machineId, ["RUNNING"]);
+
+  if (!job) {
+    return;
+  }
+
+  await prisma.$transaction([
+    prisma.job.update({
+      where: { id: job.id },
+      data: { status: "QUEUED" },
+    }),
+    prisma.machine.update({
+      where: { id: machineId },
+      data: { status: "AVAILABLE" },
+    }),
+  ]);
+
+  refreshApp();
+}
+
+export async function resumeMachineJob(machineId: string) {
+  const machine = await prisma.machine.findUnique({
+    where: { id: machineId },
+    select: { status: true },
+  });
+
+  if (!machine || machine.status === "MAINTENANCE") {
+    return;
+  }
+
+  const job = await findMachineJob(machineId, ["QUEUED"]);
+
+  if (!job) {
+    return;
+  }
+
+  await prisma.$transaction([
+    prisma.job.update({
+      where: { id: job.id },
+      data: {
+        status: "RUNNING",
+        startedAt: job.startedAt ?? new Date(),
+        completedAt: null,
+      },
+    }),
+    prisma.machine.update({
+      where: { id: machineId },
+      data: { status: "RUNNING" },
+    }),
+  ]);
+
+  refreshApp();
+}
+
+export async function completeMachineJob(machineId: string) {
+  const job =
+    (await findMachineJob(machineId, ["RUNNING"])) ??
+    (await findMachineJob(machineId, machineJobStatuses));
+
+  if (!job) {
+    return;
+  }
+
+  await prisma.$transaction([
+    prisma.job.update({
+      where: { id: job.id },
+      data: {
+        status: "QC",
+        completedAt: new Date(),
+      },
+    }),
+    prisma.machine.update({
+      where: { id: machineId },
+      data: { status: "AVAILABLE" },
+    }),
+  ]);
+
+  refreshApp();
+}
+
+export async function setMachineMaintenanceMode(machineId: string) {
+  const runningJob = await findMachineJob(machineId, ["RUNNING"]);
+  const updates = [];
+
+  if (runningJob) {
+    updates.push(
+      prisma.job.update({
+        where: { id: runningJob.id },
+        data: { status: "QUEUED" },
+      }),
+    );
+  }
+
+  updates.push(
+    prisma.machine.update({
+      where: { id: machineId },
+      data: { status: "MAINTENANCE" },
+    }),
+  );
+
+  await prisma.$transaction(updates);
+  refreshApp();
+}
+
+export async function exitMachineMaintenanceMode(machineId: string) {
+  await prisma.machine.update({
+    where: { id: machineId },
+    data: { status: "AVAILABLE" },
   });
 
   refreshApp();
