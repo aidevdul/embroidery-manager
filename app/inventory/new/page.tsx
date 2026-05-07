@@ -30,7 +30,7 @@ export default function NewInventoryItemPage() {
           />
           <TextField
             defaultValue={0}
-            label="Reorder level"
+            label="Minimum stock"
             min={0}
             name="reorderLevel"
             type="number"

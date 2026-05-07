@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { prisma } from "@/app/lib/prisma";
 import {
+  INVENTORY_MOVEMENT_TYPE_OPTIONS,
   JOB_STATUS_OPTIONS,
   MACHINE_STATUS_OPTIONS,
   ORDER_STATUS_OPTIONS,
@@ -541,6 +542,86 @@ export async function updateInventoryItem(id: string, formData: FormData) {
 
 export async function deleteInventoryItem(id: string) {
   await prisma.inventoryItem.delete({ where: { id } });
+  refreshApp();
+}
+
+export async function recordInventoryMovement(
+  itemId: string,
+  type: (typeof INVENTORY_MOVEMENT_TYPE_OPTIONS)[number],
+  formData: FormData,
+) {
+  const movementType = INVENTORY_MOVEMENT_TYPE_OPTIONS.includes(type)
+    ? type
+    : "STOCK_IN";
+  const requestedQuantity = Math.max(1, intValue(formData, "quantity", 1));
+  const note = textValue(formData, "note");
+  const item = await prisma.inventoryItem.findUnique({ where: { id: itemId } });
+
+  if (!item) {
+    return;
+  }
+
+  const signedQuantity =
+    movementType === "STOCK_IN" ? requestedQuantity : -requestedQuantity;
+  const newQuantity = Math.max(0, item.quantity + signedQuantity);
+  const actualQuantity = Math.abs(newQuantity - item.quantity);
+
+  if (actualQuantity === 0) {
+    return;
+  }
+
+  await prisma.$transaction([
+    prisma.inventoryItem.update({
+      where: { id: itemId },
+      data: { quantity: newQuantity },
+    }),
+    prisma.inventoryMovement.create({
+      data: {
+        itemId,
+        type: movementType,
+        quantity: actualQuantity,
+        previousQuantity: item.quantity,
+        newQuantity,
+        note,
+      },
+    }),
+  ]);
+
+  refreshApp();
+}
+
+export async function assignMaterialToJob(
+  inventoryItemId: string,
+  formData: FormData,
+) {
+  const jobId = requiredText(formData, "jobId");
+  const quantity = Math.max(1, intValue(formData, "quantity", 1));
+  const note = textValue(formData, "note");
+
+  await prisma.jobMaterial.upsert({
+    where: {
+      jobId_inventoryItemId: {
+        jobId,
+        inventoryItemId,
+      },
+    },
+    update: {
+      quantity: { increment: quantity },
+      note,
+    },
+    create: {
+      jobId,
+      inventoryItemId,
+      quantity,
+      note,
+    },
+  });
+
+  refreshApp();
+}
+
+export async function removeMaterialRequirement(id: string) {
+  await prisma.jobMaterial.delete({ where: { id } });
   refreshApp();
 }
 

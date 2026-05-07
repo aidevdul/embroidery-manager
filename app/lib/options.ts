@@ -42,6 +42,11 @@ export const PAYMENT_STATUS_OPTIONS = [
   "REFUNDED",
 ] as const;
 
+export const INVENTORY_MOVEMENT_TYPE_OPTIONS = [
+  "STOCK_IN",
+  "STOCK_OUT",
+] as const;
+
 export function labelFromValue(value: string) {
   return value
     .toLowerCase()

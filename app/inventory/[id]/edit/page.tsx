@@ -55,7 +55,7 @@ export default async function EditInventoryItemPage({
           />
           <TextField
             defaultValue={item.reorderLevel}
-            label="Reorder level"
+            label="Minimum stock"
             min={0}
             name="reorderLevel"
             type="number"

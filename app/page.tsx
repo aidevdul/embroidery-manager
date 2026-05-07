@@ -157,6 +157,35 @@ export default async function Home() {
         ))}
       </section>
 
+      {lowInventory.length > 0 ? (
+        <Link
+          href="/inventory"
+          className="block rounded-lg border border-amber-300 bg-amber-50 p-5 shadow-sm transition hover:bg-amber-100"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-sm font-semibold uppercase tracking-wide text-amber-700">
+                Low-stock warning
+              </p>
+              <h2 className="mt-1 text-lg font-semibold text-amber-950">
+                {lowInventory.length} production material{" "}
+                {lowInventory.length === 1 ? "needs" : "items need"} attention
+              </h2>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {lowInventory.slice(0, 4).map((item) => (
+                <span
+                  key={item.id}
+                  className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-amber-900 shadow-sm"
+                >
+                  {item.name}: {item.quantity}/{item.reorderLevel} {item.unit}
+                </span>
+              ))}
+            </div>
+          </div>
+        </Link>
+      ) : null}
+
       <section className="grid gap-6 lg:grid-cols-[1.1fr_1fr]">
         <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
