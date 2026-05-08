@@ -1,8 +1,7 @@
 "use server";
 
-import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { unlink } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -22,6 +21,11 @@ import {
 } from "@/app/lib/options";
 import { hashPassword, verifyPassword } from "@/app/lib/password";
 import { USER_ROLES } from "@/app/lib/permissions";
+import {
+  deleteFileFromStorage,
+  isSupabaseJobFilePath,
+  uploadFileToStorage,
+} from "@/app/lib/storage";
 
 const dashboardPaths = [
   "/",
@@ -161,8 +165,8 @@ function safeStoredName(originalName: string) {
   return `${Date.now()}-${randomUUID()}-${baseName || "job-file"}${extension}`;
 }
 
-function uploadPathFromStoredName(jobId: string, storedName: string) {
-  return `/uploads/jobs/${jobId}/${storedName}`;
+function storageObjectPathFromStoredName(jobId: string, storedName: string) {
+  return `jobs/${jobId}/${storedName}`;
 }
 
 function safeRedirectPath(value: string | null) {
@@ -674,25 +678,34 @@ export async function uploadJobFile(jobId: string, formData: FormData) {
   }
 
   const storedName = safeStoredName(uploadedFile.name);
-  const uploadDirectory = join(process.cwd(), "public", "uploads", "jobs", jobId);
-  const publicPath = uploadPathFromStoredName(jobId, storedName);
+  const objectPath = storageObjectPathFromStoredName(jobId, storedName);
+  const fileId = randomUUID();
+  const fileUrl = `/jobs/${jobId}/files/${fileId}`;
 
-  await mkdir(uploadDirectory, { recursive: true });
-  await writeFile(
-    join(uploadDirectory, storedName),
-    Buffer.from(await uploadedFile.arrayBuffer()),
-  );
+  let uploadedToStorage = false;
 
-  await prisma.jobFile.create({
-    data: {
-      jobId,
-      originalName: uploadedFile.name,
-      storedName,
-      mimeType: uploadedFile.type || "application/octet-stream",
-      size: uploadedFile.size,
-      path: publicPath,
-    },
-  });
+  try {
+    await uploadFileToStorage(uploadedFile, objectPath);
+    uploadedToStorage = true;
+
+    await prisma.jobFile.create({
+      data: {
+        id: fileId,
+        jobId,
+        originalName: uploadedFile.name,
+        storedName: objectPath,
+        mimeType: uploadedFile.type || "application/octet-stream",
+        size: uploadedFile.size,
+        path: fileUrl,
+      },
+    });
+  } catch (error) {
+    if (uploadedToStorage) {
+      await deleteFileFromStorage(objectPath).catch(() => {});
+    }
+
+    throw error;
+  }
 
   refreshJob(jobId);
 }
@@ -706,13 +719,17 @@ export async function deleteJobFile(id: string) {
     return;
   }
 
-  await prisma.jobFile.delete({ where: { id } });
+  if (isSupabaseJobFilePath(jobFile.storedName)) {
+    await deleteFileFromStorage(jobFile.storedName);
+  } else {
+    const relativePath = jobFile.path.replace(/^\/+/, "");
 
-  const relativePath = jobFile.path.replace(/^\/+/, "");
-
-  if (relativePath.startsWith("uploads/jobs/")) {
-    await unlink(join(process.cwd(), "public", relativePath)).catch(() => {});
+    if (relativePath.startsWith("uploads/jobs/")) {
+      await unlink(join(process.cwd(), "public", relativePath)).catch(() => {});
+    }
   }
+
+  await prisma.jobFile.delete({ where: { id } });
 
   refreshJob(jobFile.jobId);
 }

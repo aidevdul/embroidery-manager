@@ -46,6 +46,9 @@ Required:
 
 - `DATABASE_URL`: hosted PostgreSQL connection string.
 - `AUTH_SECRET`: long random secret used to sign session cookies.
+- `SUPABASE_URL`: Supabase project URL, such as `https://PROJECT_REF.supabase.co`.
+- `SUPABASE_SERVICE_ROLE_KEY`: Supabase service role key, used only by server actions and route handlers.
+- `SUPABASE_STORAGE_BUCKET`: storage bucket name. Defaults to `embroidery-files`.
 
 Optional seed-only values:
 
@@ -131,19 +134,26 @@ Vercel environment variable reference: https://vercel.com/docs/environment-varia
 
 ## File Uploads
 
-Job files are written to:
+Job files are stored in a private Supabase Storage bucket:
 
 ```text
-public/uploads/jobs/<jobId>/<stored-file-name>
+embroidery-files
 ```
 
-The database stores the public path, for example:
+The app creates the bucket automatically on first upload if it does not exist. The bucket is private. Uploads, previews, downloads, and deletes go through server-side authenticated app routes and actions.
+
+Supabase object keys use this shape:
 
 ```text
-/uploads/jobs/<jobId>/<stored-file-name>
+jobs/<jobId>/<stored-file-name>
 ```
 
-Important production note: Vercel serverless file systems are not persistent storage for user uploads. This path is useful for local development and simple self-hosted Node deployments with persistent disk. For production on Vercel, plan to move uploads to persistent object storage such as Vercel Blob, Supabase Storage, S3, or another durable file store. The current deployment prep documents the path but does not change upload behavior.
+The database keeps existing `JobFile` relationships. For new Supabase-backed files:
+
+- `storedName` stores the Supabase object key.
+- `path` stores the protected app URL, for example `/jobs/<jobId>/files/<fileId>`.
+
+The service role key must stay server-only. Do not expose `SUPABASE_SERVICE_ROLE_KEY` with a `NEXT_PUBLIC_` prefix.
 
 ## Deployment Checks
 
