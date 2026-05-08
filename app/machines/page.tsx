@@ -8,7 +8,9 @@ import {
   startMachineJob,
 } from "@/app/actions";
 import { PageHeader } from "@/app/components/PageHeader";
+import { requireUser } from "@/app/lib/auth";
 import { formatDate } from "@/app/lib/format";
+import { can } from "@/app/lib/permissions";
 import { prisma } from "@/app/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -188,12 +190,15 @@ function isOverdue(job: MonitorJob | undefined) {
 }
 
 export default async function MachinesPage() {
-  const [machines, assignedJobs] = await Promise.all([
+  const [machines, assignedJobs, user] = await Promise.all([
     prisma.machine.findMany({
       orderBy: { number: "asc" },
     }),
     getAssignedJobs(),
+    requireUser(),
   ]);
+  const canManageMachines = can(user.role, "manageMachines");
+  const canUpdateMachineStatus = can(user.role, "updateMachineStatus");
 
   const currentJobsByMachine = getCurrentJobsByMachine(assignedJobs);
   const activeAssignedCounts = assignedJobs.reduce<Record<string, number>>(
@@ -239,6 +244,8 @@ export default async function MachinesPage() {
             return (
               <MachineCard
                 activeJobCount={activeAssignedCounts[machine.id] ?? 0}
+                canManageMachines={canManageMachines}
+                canUpdateMachineStatus={canUpdateMachineStatus}
                 currentJob={currentJob}
                 key={machine.id}
                 machine={machine}
@@ -253,10 +260,14 @@ export default async function MachinesPage() {
 
 function MachineCard({
   activeJobCount,
+  canManageMachines,
+  canUpdateMachineStatus,
   currentJob,
   machine,
 }: {
   activeJobCount: number;
+  canManageMachines: boolean;
+  canUpdateMachineStatus: boolean;
   currentJob: MonitorJob | undefined;
   machine: {
     id: string;
@@ -377,51 +388,58 @@ function MachineCard({
           />
         </dl>
 
-        <div className="mt-auto pt-5">
-          <div className="grid grid-cols-2 gap-2">
-            <MachineControl
-              action={startMachineJob.bind(null, machine.id)}
-              disabled={!canStart}
-              label="Start Job"
-            />
-            <MachineControl
-              action={pauseMachineJob.bind(null, machine.id)}
-              disabled={!canPause}
-              label="Pause Job"
-            />
-            <MachineControl
-              action={resumeMachineJob.bind(null, machine.id)}
-              disabled={!canResume}
-              label="Resume Job"
-            />
-            <MachineControl
-              action={completeMachineJob.bind(null, machine.id)}
-              disabled={!canComplete}
-              label="Complete Job"
-              variant="success"
-            />
+        {canUpdateMachineStatus || canManageMachines ? (
+          <div className="mt-auto pt-5">
+            {canUpdateMachineStatus ? (
+              <div className="grid grid-cols-2 gap-2">
+                <MachineControl
+                  action={startMachineJob.bind(null, machine.id)}
+                  disabled={!canStart}
+                  label="Start Job"
+                />
+                <MachineControl
+                  action={pauseMachineJob.bind(null, machine.id)}
+                  disabled={!canPause}
+                  label="Pause Job"
+                />
+                <MachineControl
+                  action={resumeMachineJob.bind(null, machine.id)}
+                  disabled={!canResume}
+                  label="Resume Job"
+                />
+                <MachineControl
+                  action={completeMachineJob.bind(null, machine.id)}
+                  disabled={!canComplete}
+                  label="Complete Job"
+                  variant="success"
+                />
+              </div>
+            ) : null}
+            <div className="mt-2 grid grid-cols-[1fr_auto] gap-2">
+              {canUpdateMachineStatus && isMaintenance ? (
+                <MachineControl
+                  action={exitMachineMaintenanceMode.bind(null, machine.id)}
+                  label="Exit Maintenance"
+                />
+              ) : null}
+              {canUpdateMachineStatus && !isMaintenance ? (
+                <MachineControl
+                  action={setMachineMaintenanceMode.bind(null, machine.id)}
+                  label="Maintenance Mode"
+                  variant="danger"
+                />
+              ) : null}
+              {canManageMachines ? (
+                <Link
+                  href={`/machines/${machine.id}/edit`}
+                  className="inline-flex items-center justify-center rounded-md border border-slate-600 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-800"
+                >
+                  Edit
+                </Link>
+              ) : null}
+            </div>
           </div>
-          <div className="mt-2 grid grid-cols-[1fr_auto] gap-2">
-            {isMaintenance ? (
-              <MachineControl
-                action={exitMachineMaintenanceMode.bind(null, machine.id)}
-                label="Exit Maintenance"
-              />
-            ) : (
-              <MachineControl
-                action={setMachineMaintenanceMode.bind(null, machine.id)}
-                label="Maintenance Mode"
-                variant="danger"
-              />
-            )}
-            <Link
-              href={`/machines/${machine.id}/edit`}
-              className="inline-flex items-center justify-center rounded-md border border-slate-600 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-800"
-            >
-              Edit
-            </Link>
-          </div>
-        </div>
+        ) : null}
       </div>
     </article>
   );

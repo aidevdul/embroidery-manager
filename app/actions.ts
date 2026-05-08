@@ -6,6 +6,11 @@ import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import {
+  clearSessionCookie,
+  requirePermission,
+  setSessionCookie,
+} from "@/app/lib/auth";
 import { prisma } from "@/app/lib/prisma";
 import {
   INVENTORY_MOVEMENT_TYPE_OPTIONS,
@@ -15,6 +20,7 @@ import {
   PAYMENT_METHOD_OPTIONS,
   PAYMENT_STATUS_OPTIONS,
 } from "@/app/lib/options";
+import { verifyPassword } from "@/app/lib/password";
 
 const dashboardPaths = [
   "/",
@@ -157,7 +163,59 @@ function uploadPathFromStoredName(jobId: string, storedName: string) {
   return `/uploads/jobs/${jobId}/${storedName}`;
 }
 
+function safeRedirectPath(value: string | null) {
+  if (!value || !value.startsWith("/") || value.startsWith("//")) {
+    return "/";
+  }
+
+  return value.startsWith("/login") ? "/" : value;
+}
+
+function redirectToInvalidLogin(nextPath: string): never {
+  redirect(`/login?error=invalid&next=${encodeURIComponent(nextPath)}`);
+}
+
+export async function login(formData: FormData) {
+  const email = textValue(formData, "email")?.toLowerCase();
+  const password = textValue(formData, "password");
+  const nextPath = safeRedirectPath(textValue(formData, "next"));
+
+  if (!email || !password) {
+    redirectToInvalidLogin(nextPath);
+  }
+
+  const user = await prisma.user.findUnique({
+    select: {
+      email: true,
+      id: true,
+      isActive: true,
+      name: true,
+      passwordHash: true,
+      role: true,
+    },
+    where: { email },
+  });
+
+  if (!user?.isActive) {
+    redirectToInvalidLogin(nextPath);
+  }
+
+  if (!verifyPassword(password, user.passwordHash)) {
+    redirectToInvalidLogin(nextPath);
+  }
+
+  await setSessionCookie(user);
+  redirect(nextPath);
+}
+
+export async function logout() {
+  await clearSessionCookie();
+  redirect("/login");
+}
+
 export async function createCustomer(formData: FormData) {
+  await requirePermission("manageCustomers");
+
   await prisma.customer.create({
     data: {
       name: requiredText(formData, "name"),
@@ -174,6 +232,8 @@ export async function createCustomer(formData: FormData) {
 }
 
 export async function updateCustomer(id: string, formData: FormData) {
+  await requirePermission("manageCustomers");
+
   await prisma.customer.update({
     where: { id },
     data: {
@@ -191,11 +251,15 @@ export async function updateCustomer(id: string, formData: FormData) {
 }
 
 export async function deleteCustomer(id: string) {
+  await requirePermission("manageCustomers");
+
   await prisma.customer.delete({ where: { id } });
   refreshApp();
 }
 
 export async function createOrder(formData: FormData) {
+  await requirePermission("manageOrders");
+
   await prisma.order.create({
     data: {
       orderNumber:
@@ -214,6 +278,8 @@ export async function createOrder(formData: FormData) {
 }
 
 export async function updateOrder(id: string, formData: FormData) {
+  await requirePermission("manageOrders");
+
   await prisma.order.update({
     where: { id },
     data: {
@@ -232,11 +298,15 @@ export async function updateOrder(id: string, formData: FormData) {
 }
 
 export async function deleteOrder(id: string) {
+  await requirePermission("manageOrders");
+
   await prisma.order.delete({ where: { id } });
   refreshApp();
 }
 
 export async function createJob(formData: FormData) {
+  await requirePermission("manageJobs");
+
   const machineId = textValue(formData, "machineId");
 
   await assertMachineCanReceiveJob(machineId);
@@ -265,6 +335,8 @@ export async function createJob(formData: FormData) {
 }
 
 export async function updateJob(id: string, formData: FormData) {
+  await requirePermission("manageJobs");
+
   const machineId = textValue(formData, "machineId");
 
   await assertMachineCanReceiveJob(machineId, id);
@@ -294,11 +366,15 @@ export async function updateJob(id: string, formData: FormData) {
 }
 
 export async function deleteJob(id: string) {
+  await requirePermission("manageJobs");
+
   await prisma.job.delete({ where: { id } });
   refreshApp();
 }
 
 export async function uploadJobFile(jobId: string, formData: FormData) {
+  await requirePermission("manageJobs");
+
   const uploadedFile = formData.get("file");
 
   if (!(uploadedFile instanceof File) || uploadedFile.size === 0) {
@@ -345,6 +421,8 @@ export async function uploadJobFile(jobId: string, formData: FormData) {
 }
 
 export async function deleteJobFile(id: string) {
+  await requirePermission("manageJobs");
+
   const jobFile = await prisma.jobFile.findUnique({ where: { id } });
 
   if (!jobFile) {
@@ -366,6 +444,8 @@ export async function updateJobStatus(
   id: string,
   status: (typeof JOB_STATUS_OPTIONS)[number],
 ) {
+  await requirePermission("updateJobStatus");
+
   const nextStatus = JOB_STATUS_OPTIONS.includes(status) ? status : "NEW";
 
   await prisma.job.update({
@@ -401,6 +481,8 @@ async function findMachineJob(
 }
 
 export async function startMachineJob(machineId: string) {
+  await requirePermission("updateMachineStatus");
+
   const machine = await prisma.machine.findUnique({
     where: { id: machineId },
     select: { status: true },
@@ -437,6 +519,8 @@ export async function startMachineJob(machineId: string) {
 }
 
 export async function pauseMachineJob(machineId: string) {
+  await requirePermission("updateMachineStatus");
+
   const job = await findMachineJob(machineId, ["RUNNING"]);
 
   if (!job) {
@@ -458,6 +542,8 @@ export async function pauseMachineJob(machineId: string) {
 }
 
 export async function resumeMachineJob(machineId: string) {
+  await requirePermission("updateMachineStatus");
+
   const machine = await prisma.machine.findUnique({
     where: { id: machineId },
     select: { status: true },
@@ -492,6 +578,8 @@ export async function resumeMachineJob(machineId: string) {
 }
 
 export async function completeMachineJob(machineId: string) {
+  await requirePermission("updateMachineStatus");
+
   const job =
     (await findMachineJob(machineId, ["RUNNING"])) ??
     (await findMachineJob(machineId, machineJobStatuses));
@@ -518,6 +606,8 @@ export async function completeMachineJob(machineId: string) {
 }
 
 export async function setMachineMaintenanceMode(machineId: string) {
+  await requirePermission("updateMachineStatus");
+
   const runningJob = await findMachineJob(machineId, ["RUNNING"]);
   const updates = [];
 
@@ -542,6 +632,8 @@ export async function setMachineMaintenanceMode(machineId: string) {
 }
 
 export async function exitMachineMaintenanceMode(machineId: string) {
+  await requirePermission("updateMachineStatus");
+
   await prisma.machine.update({
     where: { id: machineId },
     data: { status: "AVAILABLE" },
@@ -551,6 +643,8 @@ export async function exitMachineMaintenanceMode(machineId: string) {
 }
 
 export async function createMachine(formData: FormData) {
+  await requirePermission("manageMachines");
+
   await prisma.machine.create({
     data: {
       number: intValue(formData, "number"),
@@ -572,6 +666,8 @@ export async function createMachine(formData: FormData) {
 }
 
 export async function updateMachine(id: string, formData: FormData) {
+  await requirePermission("manageMachines");
+
   await prisma.machine.update({
     where: { id },
     data: {
@@ -594,11 +690,15 @@ export async function updateMachine(id: string, formData: FormData) {
 }
 
 export async function deleteMachine(id: string) {
+  await requirePermission("manageMachines");
+
   await prisma.machine.delete({ where: { id } });
   refreshApp();
 }
 
 export async function createInventoryItem(formData: FormData) {
+  await requirePermission("manageInventory");
+
   await prisma.inventoryItem.create({
     data: {
       sku: textValue(formData, "sku"),
@@ -619,6 +719,8 @@ export async function createInventoryItem(formData: FormData) {
 }
 
 export async function updateInventoryItem(id: string, formData: FormData) {
+  await requirePermission("manageInventory");
+
   await prisma.inventoryItem.update({
     where: { id },
     data: {
@@ -640,6 +742,8 @@ export async function updateInventoryItem(id: string, formData: FormData) {
 }
 
 export async function deleteInventoryItem(id: string) {
+  await requirePermission("manageInventory");
+
   await prisma.inventoryItem.delete({ where: { id } });
   refreshApp();
 }
@@ -649,6 +753,8 @@ export async function recordInventoryMovement(
   type: (typeof INVENTORY_MOVEMENT_TYPE_OPTIONS)[number],
   formData: FormData,
 ) {
+  await requirePermission("manageInventory");
+
   const movementType = INVENTORY_MOVEMENT_TYPE_OPTIONS.includes(type)
     ? type
     : "STOCK_IN";
@@ -693,6 +799,8 @@ export async function assignMaterialToJob(
   inventoryItemId: string,
   formData: FormData,
 ) {
+  await requirePermission("manageInventory");
+
   const jobId = requiredText(formData, "jobId");
   const quantity = Math.max(1, intValue(formData, "quantity", 1));
   const note = textValue(formData, "note");
@@ -720,11 +828,15 @@ export async function assignMaterialToJob(
 }
 
 export async function removeMaterialRequirement(id: string) {
+  await requirePermission("manageInventory");
+
   await prisma.jobMaterial.delete({ where: { id } });
   refreshApp();
 }
 
 export async function createPayment(formData: FormData) {
+  await requirePermission("managePayments");
+
   await prisma.payment.create({
     data: {
       amount: decimalValue(formData, "amount"),
@@ -742,6 +854,8 @@ export async function createPayment(formData: FormData) {
 }
 
 export async function updatePayment(id: string, formData: FormData) {
+  await requirePermission("managePayments");
+
   await prisma.payment.update({
     where: { id },
     data: {
@@ -760,6 +874,8 @@ export async function updatePayment(id: string, formData: FormData) {
 }
 
 export async function deletePayment(id: string) {
+  await requirePermission("managePayments");
+
   await prisma.payment.delete({ where: { id } });
   refreshApp();
 }

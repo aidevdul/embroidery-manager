@@ -1,8 +1,10 @@
 import Link from "next/link";
 import { PageHeader } from "@/app/components/PageHeader";
 import { StatusBadge } from "@/app/components/StatusBadge";
+import { requireUser } from "@/app/lib/auth";
 import { formatCurrency, formatDate } from "@/app/lib/format";
 import { MACHINE_STATUS_OPTIONS } from "@/app/lib/options";
+import { can, canAccessPath } from "@/app/lib/permissions";
 import { prisma } from "@/app/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -30,7 +32,12 @@ function getTodayRange() {
 }
 
 export default async function Home() {
+  const user = await requireUser();
   const { start: todayStart, end: tomorrowStart } = getTodayRange();
+  const canManageInventory = can(user.role, "manageInventory");
+  const canManageOrders = can(user.role, "manageOrders");
+  const canViewJobs = canAccessPath(user.role, "/jobs");
+  const canViewMachines = canAccessPath(user.role, "/machines");
 
   const [
     customerCount,
@@ -130,60 +137,49 @@ export default async function Home() {
     { href: "/jobs", label: "Jobs", value: jobCount },
     { href: "/machines", label: "Machines", value: machineCount },
   ];
+  const quickActions = [
+    can(user.role, "manageCustomers")
+      ? { href: "/customers/new", label: "Add customer" }
+      : null,
+    canManageOrders ? { href: "/orders/new", label: "New order" } : null,
+    can(user.role, "manageJobs")
+      ? { href: "/jobs/new", label: "Schedule job" }
+      : null,
+    canManageInventory
+      ? { href: "/inventory/new", label: "Add inventory" }
+      : null,
+    can(user.role, "managePayments")
+      ? { href: "/payments/new", label: "Record payment" }
+      : null,
+  ].filter((item): item is { href: string; label: string } => Boolean(item));
 
   return (
     <div className="space-y-8">
       <PageHeader
         title="Production Dashboard"
         description="Track machine readiness, urgent jobs, inventory gaps, and new orders from one shop floor view."
-        actionHref="/orders/new"
-        actionLabel="New order"
+        actionHref={canManageOrders ? "/orders/new" : undefined}
+        actionLabel={canManageOrders ? "New order" : undefined}
       />
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {metrics.map((metric) => (
-          <Link
+          <MetricCard
+            href={
+              canAccessPath(user.role, metric.href) ? metric.href : undefined
+            }
             key={metric.href}
-            href={metric.href}
-            className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm transition hover:border-emerald-200 hover:shadow"
-          >
-            <p className="text-sm font-medium text-slate-500">
-              {metric.label}
-            </p>
-            <p className="mt-3 text-3xl font-semibold text-slate-950">
-              {metric.value}
-            </p>
-          </Link>
+            label={metric.label}
+            value={metric.value}
+          />
         ))}
       </section>
 
       {lowInventory.length > 0 ? (
-        <Link
-          href="/inventory"
-          className="block rounded-lg border border-amber-300 bg-amber-50 p-5 shadow-sm transition hover:bg-amber-100"
-        >
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p className="text-sm font-semibold uppercase tracking-wide text-amber-700">
-                Low-stock warning
-              </p>
-              <h2 className="mt-1 text-lg font-semibold text-amber-950">
-                {lowInventory.length} production material{" "}
-                {lowInventory.length === 1 ? "needs" : "items need"} attention
-              </h2>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {lowInventory.slice(0, 4).map((item) => (
-                <span
-                  key={item.id}
-                  className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-amber-900 shadow-sm"
-                >
-                  {item.name}: {item.quantity}/{item.reorderLevel} {item.unit}
-                </span>
-              ))}
-            </div>
-          </div>
-        </Link>
+        <LowInventoryAlert
+          href={canManageInventory ? "/inventory" : undefined}
+          items={lowInventory}
+        />
       ) : null}
 
       <section className="grid gap-6 lg:grid-cols-[1.1fr_1fr]">
@@ -197,12 +193,14 @@ export default async function Home() {
                 {machines.length} machines tracked
               </p>
             </div>
-            <Link
-              href="/machines"
-              className="text-sm font-medium text-emerald-700 hover:text-emerald-900"
-            >
-              Manage
-            </Link>
+            {canViewMachines ? (
+              <Link
+                href="/machines"
+                className="text-sm font-medium text-emerald-700 hover:text-emerald-900"
+              >
+                Manage
+              </Link>
+            ) : null}
           </div>
           <div className="grid gap-3 p-5 sm:grid-cols-2">
             {machineStatusCounts.map((item) => (
@@ -240,14 +238,14 @@ export default async function Home() {
         <div className="grid gap-6">
           <JobListCard
             emptyText="No late jobs."
-            href="/jobs"
+            href={canViewJobs ? "/jobs" : undefined}
             jobs={lateJobs}
             title="Late jobs"
             tone="danger"
           />
           <JobListCard
             emptyText="No jobs due today."
-            href="/jobs"
+            href={canViewJobs ? "/jobs" : undefined}
             jobs={jobsDueToday}
             title="Jobs due today"
             tone="today"
@@ -266,12 +264,14 @@ export default async function Home() {
                 Items at or below reorder level
               </p>
             </div>
-            <Link
-              href="/inventory"
-              className="text-sm font-medium text-emerald-700 hover:text-emerald-900"
-            >
-              View all
-            </Link>
+            {canManageInventory ? (
+              <Link
+                href="/inventory"
+                className="text-sm font-medium text-emerald-700 hover:text-emerald-900"
+              >
+                View all
+              </Link>
+            ) : null}
           </div>
           <div className="divide-y divide-slate-100">
             {lowInventory.map((item) => (
@@ -312,12 +312,14 @@ export default async function Home() {
                 Latest customer orders entering production
               </p>
             </div>
-            <Link
-              href="/orders"
-              className="text-sm font-medium text-emerald-700 hover:text-emerald-900"
-            >
-              View all
-            </Link>
+            {canManageOrders ? (
+              <Link
+                href="/orders"
+                className="text-sm font-medium text-emerald-700 hover:text-emerald-900"
+              >
+                View all
+              </Link>
+            ) : null}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[760px] text-left text-sm">
@@ -370,30 +372,29 @@ export default async function Home() {
         </div>
       </section>
 
-      <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="font-semibold text-slate-950">Quick actions</h2>
-          <span className="text-sm text-slate-500">
-            {pendingPayments} pending payments
-          </span>
-        </div>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {[
-            { href: "/customers/new", label: "Add customer" },
-            { href: "/jobs/new", label: "Schedule job" },
-            { href: "/inventory/new", label: "Add inventory" },
-            { href: "/payments/new", label: "Record payment" },
-          ].map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className="rounded-md border border-slate-200 px-4 py-3 text-sm font-medium text-slate-700 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-900"
-            >
-              {item.label}
-            </Link>
-          ))}
-        </div>
-      </section>
+      {quickActions.length > 0 ? (
+        <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <h2 className="font-semibold text-slate-950">Quick actions</h2>
+            {can(user.role, "managePayments") ? (
+              <span className="text-sm text-slate-500">
+                {pendingPayments} pending payments
+              </span>
+            ) : null}
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {quickActions.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className="rounded-md border border-slate-200 px-4 py-3 text-sm font-medium text-slate-700 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-900"
+              >
+                {item.label}
+              </Link>
+            ))}
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -410,6 +411,81 @@ type DashboardJob = {
   };
 };
 
+function MetricCard({
+  href,
+  label,
+  value,
+}: {
+  href?: string;
+  label: string;
+  value: number;
+}) {
+  const content = (
+    <>
+      <p className="text-sm font-medium text-slate-500">{label}</p>
+      <p className="mt-3 text-3xl font-semibold text-slate-950">{value}</p>
+    </>
+  );
+  const className =
+    "rounded-lg border border-slate-200 bg-white p-5 shadow-sm transition hover:border-emerald-200 hover:shadow";
+
+  return href ? (
+    <Link className={className} href={href}>
+      {content}
+    </Link>
+  ) : (
+    <div className={className}>{content}</div>
+  );
+}
+
+function LowInventoryAlert({
+  href,
+  items,
+}: {
+  href?: string;
+  items: {
+    id: string;
+    name: string;
+    quantity: number;
+    reorderLevel: number;
+    unit: string;
+  }[];
+}) {
+  const content = (
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <p className="text-sm font-semibold uppercase tracking-wide text-amber-700">
+          Low-stock warning
+        </p>
+        <h2 className="mt-1 text-lg font-semibold text-amber-950">
+          {items.length} production material{" "}
+          {items.length === 1 ? "needs" : "items need"} attention
+        </h2>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {items.slice(0, 4).map((item) => (
+          <span
+            key={item.id}
+            className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-amber-900 shadow-sm"
+          >
+            {item.name}: {item.quantity}/{item.reorderLevel} {item.unit}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+  const className =
+    "block rounded-lg border border-amber-300 bg-amber-50 p-5 shadow-sm transition hover:bg-amber-100";
+
+  return href ? (
+    <Link className={className} href={href}>
+      {content}
+    </Link>
+  ) : (
+    <div className={className}>{content}</div>
+  );
+}
+
 function JobListCard({
   emptyText,
   href,
@@ -418,7 +494,7 @@ function JobListCard({
   tone,
 }: {
   emptyText: string;
-  href: string;
+  href?: string;
   jobs: DashboardJob[];
   title: string;
   tone: "danger" | "today";
@@ -437,12 +513,14 @@ function JobListCard({
             {jobs.length} {jobs.length === 1 ? "job" : "jobs"}
           </p>
         </div>
-        <Link
-          href={href}
-          className="text-sm font-medium text-emerald-700 hover:text-emerald-900"
-        >
-          View all
-        </Link>
+        {href ? (
+          <Link
+            href={href}
+            className="text-sm font-medium text-emerald-700 hover:text-emerald-900"
+          >
+            View all
+          </Link>
+        ) : null}
       </div>
       <div className="divide-y divide-slate-100">
         {jobs.map((job) => (

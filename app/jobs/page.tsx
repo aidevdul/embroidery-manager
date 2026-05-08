@@ -3,8 +3,10 @@ import { deleteJob, updateJobStatus } from "@/app/actions";
 import { DeleteButton } from "@/app/components/DeleteButton";
 import { PageHeader } from "@/app/components/PageHeader";
 import { StatusBadge } from "@/app/components/StatusBadge";
+import { requireUser } from "@/app/lib/auth";
 import { formatDate } from "@/app/lib/format";
 import { JOB_STATUS_OPTIONS, labelFromValue } from "@/app/lib/options";
+import { can } from "@/app/lib/permissions";
 import { prisma } from "@/app/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -45,7 +47,9 @@ async function getJobs() {
 }
 
 export default async function JobsPage() {
-  const jobs = await getJobs();
+  const [jobs, user] = await Promise.all([getJobs(), requireUser()]);
+  const canManageJobs = can(user.role, "manageJobs");
+  const canUpdateJobStatus = can(user.role, "updateJobStatus");
 
   const jobsByStatus = JOB_STATUS_OPTIONS.map((status) => ({
     status,
@@ -57,8 +61,8 @@ export default async function JobsPage() {
       <PageHeader
         title="Production Workflow"
         description="Move embroidery jobs through artwork, digitizing, machine production, QC, packing, and delivery."
-        actionHref="/jobs/new"
-        actionLabel="New job"
+        actionHref={canManageJobs ? "/jobs/new" : undefined}
+        actionLabel={canManageJobs ? "New job" : undefined}
       />
 
       <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
@@ -99,7 +103,12 @@ export default async function JobsPage() {
 
               <div className="space-y-3 overflow-y-auto p-3">
                 {column.jobs.map((job) => (
-                  <JobCard key={job.id} job={job} />
+                  <JobCard
+                    canManageJobs={canManageJobs}
+                    canUpdateJobStatus={canUpdateJobStatus}
+                    job={job}
+                    key={job.id}
+                  />
                 ))}
                 {column.jobs.length === 0 ? (
                   <div className="rounded-md border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">
@@ -115,7 +124,15 @@ export default async function JobsPage() {
   );
 }
 
-function JobCard({ job }: { job: WorkflowJob }) {
+function JobCard({
+  canManageJobs,
+  canUpdateJobStatus,
+  job,
+}: {
+  canManageJobs: boolean;
+  canUpdateJobStatus: boolean;
+  job: WorkflowJob;
+}) {
   const currentIndex = JOB_STATUS_OPTIONS.indexOf(job.status);
   const previousStatus =
     currentIndex > 0 ? JOB_STATUS_OPTIONS[currentIndex - 1] : null;
@@ -162,59 +179,63 @@ function JobCard({ job }: { job: WorkflowJob }) {
         />
       </dl>
 
-      <div className="mt-4 grid grid-cols-2 gap-2">
-        {previousStatus && job.status !== "CANCELLED" ? (
-          <StatusButton
-            jobId={job.id}
-            label="Back"
-            status={previousStatus}
-            title={`Move to ${labelFromValue(previousStatus)}`}
-          />
-        ) : null}
-        {nextStatus && job.status !== "CANCELLED" ? (
-          <StatusButton
-            jobId={job.id}
-            label="Advance"
-            status={nextStatus}
-            title={`Move to ${labelFromValue(nextStatus)}`}
-          />
-        ) : null}
-        {job.status === "CANCELLED" ? (
-          <StatusButton
-            jobId={job.id}
-            label="Reopen"
-            status="NEW"
-            title="Move to New"
-          />
-        ) : null}
-        {!terminalStatuses.has(job.status) ? (
-          <StatusButton
-            jobId={job.id}
-            label="Cancel"
-            status="CANCELLED"
-            title="Cancel job"
-            variant="danger"
-          />
-        ) : null}
-      </div>
-
-      <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
-        <div className="flex flex-wrap gap-2">
-          <Link
-            href={`/jobs/${job.id}`}
-            className="rounded-md border border-emerald-200 px-3 py-1.5 text-sm font-medium text-emerald-700 transition hover:bg-emerald-50"
-          >
-            Files
-          </Link>
-          <Link
-            href={`/jobs/${job.id}/edit`}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-100"
-          >
-            Edit
-          </Link>
+      {canUpdateJobStatus ? (
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          {previousStatus && job.status !== "CANCELLED" ? (
+            <StatusButton
+              jobId={job.id}
+              label="Back"
+              status={previousStatus}
+              title={`Move to ${labelFromValue(previousStatus)}`}
+            />
+          ) : null}
+          {nextStatus && job.status !== "CANCELLED" ? (
+            <StatusButton
+              jobId={job.id}
+              label="Advance"
+              status={nextStatus}
+              title={`Move to ${labelFromValue(nextStatus)}`}
+            />
+          ) : null}
+          {job.status === "CANCELLED" ? (
+            <StatusButton
+              jobId={job.id}
+              label="Reopen"
+              status="NEW"
+              title="Move to New"
+            />
+          ) : null}
+          {!terminalStatuses.has(job.status) ? (
+            <StatusButton
+              jobId={job.id}
+              label="Cancel"
+              status="CANCELLED"
+              title="Cancel job"
+              variant="danger"
+            />
+          ) : null}
         </div>
-        <DeleteButton action={deleteJob.bind(null, job.id)} />
-      </div>
+      ) : null}
+
+      {canManageJobs ? (
+        <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href={`/jobs/${job.id}`}
+              className="rounded-md border border-emerald-200 px-3 py-1.5 text-sm font-medium text-emerald-700 transition hover:bg-emerald-50"
+            >
+              Files
+            </Link>
+            <Link
+              href={`/jobs/${job.id}/edit`}
+              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-100"
+            >
+              Edit
+            </Link>
+          </div>
+          <DeleteButton action={deleteJob.bind(null, job.id)} />
+        </div>
+      ) : null}
     </article>
   );
 }

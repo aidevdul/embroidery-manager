@@ -1,6 +1,9 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { PageHeader } from "@/app/components/PageHeader";
+import { requireUser } from "@/app/lib/auth";
 import { formatCurrency } from "@/app/lib/format";
+import { can } from "@/app/lib/permissions";
 import {
   getProductionReport,
   getReportPeriodLabel,
@@ -39,6 +42,12 @@ type MetricCard = {
 export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const params = await searchParams;
   const period = parseReportPeriod(params.period);
+  const user = await requireUser();
+
+  if (!can(user.role, "viewReports")) {
+    redirect("/");
+  }
+
   const report = await getProductionReport(period);
 
   const metrics: Record<MetricKey, MetricCard> = {

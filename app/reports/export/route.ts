@@ -1,3 +1,5 @@
+import { getCurrentUser } from "@/app/lib/auth";
+import { can } from "@/app/lib/permissions";
 import {
   getProductionReport,
   getReportPeriodLabel,
@@ -9,6 +11,12 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const user = await getCurrentUser();
+
+  if (!user || !can(user.role, "viewReports")) {
+    return new Response("Forbidden", { status: 403 });
+  }
+
   const { searchParams } = new URL(request.url);
   const period = parseReportPeriod(searchParams.get("period") ?? undefined);
   const report = await getProductionReport(period);

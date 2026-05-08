@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../app/generated/prisma/client.ts";
+import { hashPassword } from "../app/lib/password.ts";
 
 function getConnectionString() {
   const databaseUrl = process.env.DATABASE_URL;
@@ -67,6 +68,26 @@ const machines = [
 ];
 
 async function main() {
+  const ownerEmail = process.env.SEED_OWNER_EMAIL ?? "owner@stitchops.local";
+  const ownerPassword = process.env.SEED_OWNER_PASSWORD ?? "owner12345";
+
+  await prisma.user.upsert({
+    where: { email: ownerEmail },
+    update: {
+      isActive: true,
+      name: "Owner",
+      passwordHash: hashPassword(ownerPassword),
+      role: "OWNER",
+    },
+    create: {
+      email: ownerEmail,
+      isActive: true,
+      name: "Owner",
+      passwordHash: hashPassword(ownerPassword),
+      role: "OWNER",
+    },
+  });
+
   for (const machine of machines) {
     await prisma.machine.upsert({
       where: { number: machine.number },
