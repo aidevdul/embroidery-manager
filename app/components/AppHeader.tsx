@@ -8,6 +8,7 @@ const navItems = [
   { href: "/machines", label: "Machines" },
   { href: "/inventory", label: "Inventory" },
   { href: "/payments", label: "Payments" },
+  { href: "/reports", label: "Reports" },
 ];
 
 export function AppHeader() {

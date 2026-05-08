@@ -24,6 +24,7 @@ const dashboardPaths = [
   "/machines",
   "/inventory",
   "/payments",
+  "/reports",
 ];
 
 const allowedJobFileExtensions = new Set([
