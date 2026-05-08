@@ -3,6 +3,7 @@ export const USER_ROLES = ["OWNER", "MANAGER", "OPERATOR", "VIEWER"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
 export type Permission =
+  | "manageBackups"
   | "manageCustomers"
   | "manageInventory"
   | "manageJobs"
@@ -19,6 +20,7 @@ export type Permission =
 
 const permissionsByRole: Record<UserRole, readonly Permission[]> = {
   OWNER: [
+    "manageBackups",
     "manageCustomers",
     "manageInventory",
     "manageJobs",
@@ -74,6 +76,10 @@ export function canAccessPath(role: UserRole, pathname: string) {
 
   if (pathname.startsWith("/reports")) {
     return can(role, "viewReports");
+  }
+
+  if (pathname.startsWith("/admin/backups")) {
+    return can(role, "manageBackups");
   }
 
   if (pathname.startsWith("/orders")) {
