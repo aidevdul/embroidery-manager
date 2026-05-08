@@ -20,7 +20,8 @@ import {
   PAYMENT_METHOD_OPTIONS,
   PAYMENT_STATUS_OPTIONS,
 } from "@/app/lib/options";
-import { verifyPassword } from "@/app/lib/password";
+import { hashPassword, verifyPassword } from "@/app/lib/password";
+import { USER_ROLES } from "@/app/lib/permissions";
 
 const dashboardPaths = [
   "/",
@@ -31,6 +32,7 @@ const dashboardPaths = [
   "/inventory",
   "/payments",
   "/reports",
+  "/users",
 ];
 
 const allowedJobFileExtensions = new Set([
@@ -175,6 +177,73 @@ function redirectToInvalidLogin(nextPath: string): never {
   redirect(`/login?error=invalid&next=${encodeURIComponent(nextPath)}`);
 }
 
+export type UserActionState = {
+  error?: string;
+  success?: string;
+};
+
+function userActionError(message: string): UserActionState {
+  return { error: message };
+}
+
+function passwordValue(formData: FormData, required = true) {
+  const password = textValue(formData, "password");
+
+  if (!password) {
+    return required ? null : undefined;
+  }
+
+  if (password.length < 8) {
+    return null;
+  }
+
+  return password;
+}
+
+function roleValue(formData: FormData) {
+  return enumValue(formData, "role", USER_ROLES, "VIEWER");
+}
+
+function isActiveValue(formData: FormData) {
+  return formData.get("isActive") === "on";
+}
+
+function isUniqueConstraintError(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "P2002"
+  );
+}
+
+async function ownerAccountCount(exceptUserId?: string) {
+  return prisma.user.count({
+    where: {
+      id: exceptUserId ? { not: exceptUserId } : undefined,
+      role: "OWNER",
+    },
+  });
+}
+
+async function activeOwnerCount(exceptUserId?: string) {
+  return prisma.user.count({
+    where: {
+      id: exceptUserId ? { not: exceptUserId } : undefined,
+      isActive: true,
+      role: "OWNER",
+    },
+  });
+}
+
+function normalizeEmail(value: string | null) {
+  return value?.toLowerCase() ?? null;
+}
+
+function isValidEmail(value: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
 export async function login(formData: FormData) {
   const email = textValue(formData, "email")?.toLowerCase();
   const password = textValue(formData, "password");
@@ -211,6 +280,214 @@ export async function login(formData: FormData) {
 export async function logout() {
   await clearSessionCookie();
   redirect("/login");
+}
+
+export async function createUser(
+  _state: UserActionState,
+  formData: FormData,
+): Promise<UserActionState> {
+  void _state;
+  await requirePermission("manageUsers");
+
+  const name = textValue(formData, "name");
+  const email = normalizeEmail(textValue(formData, "email"));
+  const password = passwordValue(formData);
+  const role = roleValue(formData);
+  const isActive = isActiveValue(formData);
+
+  if (!name) {
+    return userActionError("Full name is required.");
+  }
+
+  if (!email || !isValidEmail(email)) {
+    return userActionError("Enter a valid email address.");
+  }
+
+  if (!password) {
+    return userActionError("Password must be at least 8 characters.");
+  }
+
+  try {
+    await prisma.user.create({
+      data: {
+        email,
+        isActive,
+        name,
+        passwordHash: hashPassword(password),
+        role,
+      },
+    });
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      return userActionError("A user with this email already exists.");
+    }
+
+    return userActionError("Could not create the user. Please try again.");
+  }
+
+  refreshApp();
+  redirect("/users");
+}
+
+export async function updateUser(
+  id: string,
+  _state: UserActionState,
+  formData: FormData,
+): Promise<UserActionState> {
+  void _state;
+  await requirePermission("manageUsers");
+
+  const name = textValue(formData, "name");
+  const email = normalizeEmail(textValue(formData, "email"));
+  const role = roleValue(formData);
+  const isActive = isActiveValue(formData);
+
+  if (!name) {
+    return userActionError("Full name is required.");
+  }
+
+  if (!email || !isValidEmail(email)) {
+    return userActionError("Enter a valid email address.");
+  }
+
+  const existingUser = await prisma.user.findUnique({
+    select: { isActive: true, role: true },
+    where: { id },
+  });
+
+  if (!existingUser) {
+    return userActionError("User not found.");
+  }
+
+  if (
+    existingUser.isActive &&
+    existingUser.role === "OWNER" &&
+    !isActive &&
+    (await activeOwnerCount(id)) === 0
+  ) {
+    return userActionError("At least one active OWNER account is required.");
+  }
+
+  if (
+    existingUser.role === "OWNER" &&
+    role !== "OWNER" &&
+    (await ownerAccountCount(id)) === 0
+  ) {
+    return userActionError("At least one OWNER account is required.");
+  }
+
+  try {
+    await prisma.user.update({
+      data: {
+        email,
+        isActive,
+        name,
+        role,
+      },
+      where: { id },
+    });
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      return userActionError("A user with this email already exists.");
+    }
+
+    return userActionError("Could not update the user. Please try again.");
+  }
+
+  refreshApp();
+  redirect("/users");
+}
+
+export async function resetUserPassword(
+  id: string,
+  _state: UserActionState,
+  formData: FormData,
+): Promise<UserActionState> {
+  void _state;
+  await requirePermission("manageUsers");
+
+  const password = passwordValue(formData);
+
+  if (!password) {
+    return userActionError("New password must be at least 8 characters.");
+  }
+
+  try {
+    await prisma.user.update({
+      data: { passwordHash: hashPassword(password) },
+      where: { id },
+    });
+  } catch {
+    return userActionError("Could not reset the password. Please try again.");
+  }
+
+  revalidatePath("/users");
+  revalidatePath(`/users/${id}/edit`);
+  return { success: "Password reset successfully." };
+}
+
+export async function toggleUserActive(
+  id: string,
+  _state: UserActionState,
+  _formData?: FormData,
+): Promise<UserActionState> {
+  void _state;
+  void _formData;
+  await requirePermission("manageUsers");
+
+  const user = await prisma.user.findUnique({
+    select: { isActive: true, name: true, role: true },
+    where: { id },
+  });
+
+  if (!user) {
+    return userActionError("User not found.");
+  }
+
+  if (
+    user.isActive &&
+    user.role === "OWNER" &&
+    (await activeOwnerCount(id)) === 0
+  ) {
+    return userActionError("At least one active OWNER account is required.");
+  }
+
+  await prisma.user.update({
+    data: { isActive: !user.isActive },
+    where: { id },
+  });
+
+  revalidatePath("/users");
+  return {
+    success: `${user.name} has been ${user.isActive ? "disabled" : "enabled"}.`,
+  };
+}
+
+export async function deleteUser(
+  id: string,
+  _state: UserActionState,
+  _formData?: FormData,
+): Promise<UserActionState> {
+  void _state;
+  void _formData;
+  await requirePermission("manageUsers");
+
+  const user = await prisma.user.findUnique({
+    select: { isActive: true, name: true, role: true },
+    where: { id },
+  });
+
+  if (!user) {
+    return userActionError("User not found.");
+  }
+
+  if (user.role === "OWNER" && (await ownerAccountCount(id)) === 0) {
+    return userActionError("At least one OWNER account is required.");
+  }
+
+  await prisma.user.delete({ where: { id } });
+  revalidatePath("/users");
+  return { success: `${user.name} was deleted.` };
 }
 
 export async function createCustomer(formData: FormData) {

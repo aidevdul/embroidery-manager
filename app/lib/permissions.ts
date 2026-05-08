@@ -9,6 +9,7 @@ export type Permission =
   | "manageMachines"
   | "manageOrders"
   | "managePayments"
+  | "manageUsers"
   | "updateJobStatus"
   | "updateMachineStatus"
   | "viewDashboard"
@@ -24,6 +25,7 @@ const permissionsByRole: Record<UserRole, readonly Permission[]> = {
     "manageMachines",
     "manageOrders",
     "managePayments",
+    "manageUsers",
     "updateJobStatus",
     "updateMachineStatus",
     "viewDashboard",
@@ -108,6 +110,10 @@ export function canAccessPath(role: UserRole, pathname: string) {
 
   if (pathname.startsWith("/payments")) {
     return can(role, "managePayments");
+  }
+
+  if (pathname.startsWith("/users")) {
+    return can(role, "manageUsers");
   }
 
   return false;

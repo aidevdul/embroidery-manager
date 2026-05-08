@@ -12,6 +12,7 @@ const navItems = [
   { href: "/inventory", label: "Inventory" },
   { href: "/payments", label: "Payments" },
   { href: "/reports", label: "Reports" },
+  { href: "/users", label: "Users" },
 ];
 
 export async function AppHeader() {
