@@ -76,10 +76,29 @@ model User {
   passwordHash String
   role         UserRole @default(VIEWER)
   isActive     Boolean  @default(true)
+  activityLogs ActivityLog[]
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   @@index([role])
+}
+
+model ActivityLog {
+  id          String   @id @default(cuid())
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userName    String?
+  userEmail   String?
+  action      String
+  recordType  String
+  recordId    String?
+  recordLabel String
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([userId])
+  @@index([action])
+  @@index([recordType, recordId])
 }
 
 model Customer {

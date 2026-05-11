@@ -7,9 +7,11 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import {
   clearSessionCookie,
+  getCurrentUser,
   requirePermission,
   setSessionCookie,
 } from "@/app/lib/auth";
+import { logActivity } from "@/app/lib/activity";
 import { prisma } from "@/app/lib/prisma";
 import {
   INVENTORY_MOVEMENT_TYPE_OPTIONS,
@@ -36,6 +38,7 @@ const dashboardPaths = [
   "/inventory",
   "/payments",
   "/reports",
+  "/admin/activity",
   "/users",
 ];
 
@@ -277,11 +280,30 @@ export async function login(formData: FormData) {
     redirectToInvalidLogin(nextPath);
   }
 
+  await logActivity({
+    action: "LOGIN",
+    recordId: user.id,
+    recordLabel: "Signed in",
+    recordType: "Session",
+    user,
+  });
   await setSessionCookie(user);
   redirect(nextPath);
 }
 
 export async function logout() {
+  const user = await getCurrentUser();
+
+  if (user) {
+    await logActivity({
+      action: "LOGOUT",
+      recordId: user.id,
+      recordLabel: "Signed out",
+      recordType: "Session",
+      user,
+    });
+  }
+
   await clearSessionCookie();
   redirect("/login");
 }
@@ -291,7 +313,7 @@ export async function createUser(
   formData: FormData,
 ): Promise<UserActionState> {
   void _state;
-  await requirePermission("manageUsers");
+  const actor = await requirePermission("manageUsers");
 
   const name = textValue(formData, "name");
   const email = normalizeEmail(textValue(formData, "email"));
@@ -311,14 +333,21 @@ export async function createUser(
     return userActionError("Password must be at least 8 characters.");
   }
 
+  let createdUser: { email: string; id: string; name: string };
+
   try {
-    await prisma.user.create({
+    createdUser = await prisma.user.create({
       data: {
         email,
         isActive,
         name,
         passwordHash: hashPassword(password),
         role,
+      },
+      select: {
+        email: true,
+        id: true,
+        name: true,
       },
     });
   } catch (error) {
@@ -328,6 +357,14 @@ export async function createUser(
 
     return userActionError("Could not create the user. Please try again.");
   }
+
+  await logActivity({
+    action: "USER_CREATED",
+    recordId: createdUser.id,
+    recordLabel: `${createdUser.name} (${createdUser.email})`,
+    recordType: "User",
+    user: actor,
+  });
 
   refreshApp();
   redirect("/users");
@@ -474,10 +511,10 @@ export async function deleteUser(
 ): Promise<UserActionState> {
   void _state;
   void _formData;
-  await requirePermission("manageUsers");
+  const actor = await requirePermission("manageUsers");
 
   const user = await prisma.user.findUnique({
-    select: { isActive: true, name: true, role: true },
+    select: { email: true, isActive: true, name: true, role: true },
     where: { id },
   });
 
@@ -488,6 +525,14 @@ export async function deleteUser(
   if (user.role === "OWNER" && (await ownerAccountCount(id)) === 0) {
     return userActionError("At least one OWNER account is required.");
   }
+
+  await logActivity({
+    action: "USER_DELETED",
+    recordId: id,
+    recordLabel: `${user.name} (${user.email})`,
+    recordType: "User",
+    user: actor,
+  });
 
   await prisma.user.delete({ where: { id } });
   revalidatePath("/users");
@@ -539,9 +584,9 @@ export async function deleteCustomer(id: string) {
 }
 
 export async function createOrder(formData: FormData) {
-  await requirePermission("manageOrders");
+  const actor = await requirePermission("manageOrders");
 
-  await prisma.order.create({
+  const order = await prisma.order.create({
     data: {
       orderNumber:
         textValue(formData, "orderNumber") ?? `ORD-${Date.now().toString()}`,
@@ -552,6 +597,17 @@ export async function createOrder(formData: FormData) {
       totalAmount: decimalValue(formData, "totalAmount"),
       customerId: requiredText(formData, "customerId"),
     },
+    include: {
+      customer: true,
+    },
+  });
+
+  await logActivity({
+    action: "ORDER_CREATED",
+    recordId: order.id,
+    recordLabel: `${order.orderNumber} - ${order.customer.name} - ${order.title}`,
+    recordType: "Order",
+    user: actor,
   });
 
   refreshApp();
@@ -616,13 +672,19 @@ export async function createJob(formData: FormData) {
 }
 
 export async function updateJob(id: string, formData: FormData) {
-  await requirePermission("manageJobs");
+  const actor = await requirePermission("manageJobs");
 
   const machineId = textValue(formData, "machineId");
+  const nextStatus = enumValue(formData, "status", JOB_STATUS_OPTIONS, "NEW");
 
   await assertMachineCanReceiveJob(machineId, id);
 
-  await prisma.job.update({
+  const existingJob = await prisma.job.findUnique({
+    select: { name: true, status: true },
+    where: { id },
+  });
+
+  const job = await prisma.job.update({
     where: { id },
     data: {
       name: requiredText(formData, "name"),
@@ -633,7 +695,7 @@ export async function updateJob(id: string, formData: FormData) {
         ? intValue(formData, "stitchCount")
         : null,
       threadColors: textValue(formData, "threadColors"),
-      status: enumValue(formData, "status", JOB_STATUS_OPTIONS, "NEW"),
+      status: nextStatus,
       notes: textValue(formData, "notes"),
       startedAt: dateValue(formData, "startedAt"),
       completedAt: dateValue(formData, "completedAt"),
@@ -641,6 +703,16 @@ export async function updateJob(id: string, formData: FormData) {
       machineId,
     },
   });
+
+  if (existingJob && existingJob.status !== nextStatus) {
+    await logActivity({
+      action: "JOB_STATUS_CHANGED",
+      recordId: job.id,
+      recordLabel: `${job.name}: ${existingJob.status} to ${nextStatus}`,
+      recordType: "Job",
+      user: actor,
+    });
+  }
 
   refreshApp();
   redirect("/jobs");
@@ -738,14 +810,32 @@ export async function updateJobStatus(
   id: string,
   status: (typeof JOB_STATUS_OPTIONS)[number],
 ) {
-  await requirePermission("updateJobStatus");
+  const actor = await requirePermission("updateJobStatus");
 
   const nextStatus = JOB_STATUS_OPTIONS.includes(status) ? status : "NEW";
+  const job = await prisma.job.findUnique({
+    select: { name: true, status: true },
+    where: { id },
+  });
+
+  if (!job) {
+    return;
+  }
 
   await prisma.job.update({
     where: { id },
     data: { status: nextStatus },
   });
+
+  if (job.status !== nextStatus) {
+    await logActivity({
+      action: "JOB_STATUS_CHANGED",
+      recordId: id,
+      recordLabel: `${job.name}: ${job.status} to ${nextStatus}`,
+      recordType: "Job",
+      user: actor,
+    });
+  }
 
   refreshApp();
 }
@@ -775,11 +865,11 @@ async function findMachineJob(
 }
 
 export async function startMachineJob(machineId: string) {
-  await requirePermission("updateMachineStatus");
+  const actor = await requirePermission("updateMachineStatus");
 
   const machine = await prisma.machine.findUnique({
     where: { id: machineId },
-    select: { status: true },
+    select: { name: true, status: true },
   });
 
   if (!machine || machine.status === "MAINTENANCE") {
@@ -809,17 +899,42 @@ export async function startMachineJob(machineId: string) {
     }),
   ]);
 
+  if (job.status !== "RUNNING") {
+    await logActivity({
+      action: "JOB_STATUS_CHANGED",
+      recordId: job.id,
+      recordLabel: `${job.name}: ${job.status} to RUNNING`,
+      recordType: "Job",
+      user: actor,
+    });
+  }
+
+  if (machine.status !== "RUNNING") {
+    await logActivity({
+      action: "MACHINE_STATUS_CHANGED",
+      recordId: machineId,
+      recordLabel: `${machine.name}: ${machine.status} to RUNNING`,
+      recordType: "Machine",
+      user: actor,
+    });
+  }
+
   refreshApp();
 }
 
 export async function pauseMachineJob(machineId: string) {
-  await requirePermission("updateMachineStatus");
+  const actor = await requirePermission("updateMachineStatus");
 
   const job = await findMachineJob(machineId, ["RUNNING"]);
 
   if (!job) {
     return;
   }
+
+  const machine = await prisma.machine.findUnique({
+    where: { id: machineId },
+    select: { name: true, status: true },
+  });
 
   await prisma.$transaction([
     prisma.job.update({
@@ -832,15 +947,33 @@ export async function pauseMachineJob(machineId: string) {
     }),
   ]);
 
+  await logActivity({
+    action: "JOB_STATUS_CHANGED",
+    recordId: job.id,
+    recordLabel: `${job.name}: ${job.status} to QUEUED`,
+    recordType: "Job",
+    user: actor,
+  });
+
+  if (machine && machine.status !== "AVAILABLE") {
+    await logActivity({
+      action: "MACHINE_STATUS_CHANGED",
+      recordId: machineId,
+      recordLabel: `${machine.name}: ${machine.status} to AVAILABLE`,
+      recordType: "Machine",
+      user: actor,
+    });
+  }
+
   refreshApp();
 }
 
 export async function resumeMachineJob(machineId: string) {
-  await requirePermission("updateMachineStatus");
+  const actor = await requirePermission("updateMachineStatus");
 
   const machine = await prisma.machine.findUnique({
     where: { id: machineId },
-    select: { status: true },
+    select: { name: true, status: true },
   });
 
   if (!machine || machine.status === "MAINTENANCE") {
@@ -868,11 +1001,29 @@ export async function resumeMachineJob(machineId: string) {
     }),
   ]);
 
+  await logActivity({
+    action: "JOB_STATUS_CHANGED",
+    recordId: job.id,
+    recordLabel: `${job.name}: ${job.status} to RUNNING`,
+    recordType: "Job",
+    user: actor,
+  });
+
+  if (machine.status !== "RUNNING") {
+    await logActivity({
+      action: "MACHINE_STATUS_CHANGED",
+      recordId: machineId,
+      recordLabel: `${machine.name}: ${machine.status} to RUNNING`,
+      recordType: "Machine",
+      user: actor,
+    });
+  }
+
   refreshApp();
 }
 
 export async function completeMachineJob(machineId: string) {
-  await requirePermission("updateMachineStatus");
+  const actor = await requirePermission("updateMachineStatus");
 
   const job =
     (await findMachineJob(machineId, ["RUNNING"])) ??
@@ -881,6 +1032,11 @@ export async function completeMachineJob(machineId: string) {
   if (!job) {
     return;
   }
+
+  const machine = await prisma.machine.findUnique({
+    where: { id: machineId },
+    select: { name: true, status: true },
+  });
 
   await prisma.$transaction([
     prisma.job.update({
@@ -896,12 +1052,36 @@ export async function completeMachineJob(machineId: string) {
     }),
   ]);
 
+  if (job.status !== "QC") {
+    await logActivity({
+      action: "JOB_STATUS_CHANGED",
+      recordId: job.id,
+      recordLabel: `${job.name}: ${job.status} to QC`,
+      recordType: "Job",
+      user: actor,
+    });
+  }
+
+  if (machine && machine.status !== "AVAILABLE") {
+    await logActivity({
+      action: "MACHINE_STATUS_CHANGED",
+      recordId: machineId,
+      recordLabel: `${machine.name}: ${machine.status} to AVAILABLE`,
+      recordType: "Machine",
+      user: actor,
+    });
+  }
+
   refreshApp();
 }
 
 export async function setMachineMaintenanceMode(machineId: string) {
-  await requirePermission("updateMachineStatus");
+  const actor = await requirePermission("updateMachineStatus");
 
+  const machine = await prisma.machine.findUnique({
+    where: { id: machineId },
+    select: { name: true, status: true },
+  });
   const runningJob = await findMachineJob(machineId, ["RUNNING"]);
   const updates = [];
 
@@ -922,16 +1102,52 @@ export async function setMachineMaintenanceMode(machineId: string) {
   );
 
   await prisma.$transaction(updates);
+
+  if (runningJob) {
+    await logActivity({
+      action: "JOB_STATUS_CHANGED",
+      recordId: runningJob.id,
+      recordLabel: `${runningJob.name}: ${runningJob.status} to QUEUED`,
+      recordType: "Job",
+      user: actor,
+    });
+  }
+
+  if (machine && machine.status !== "MAINTENANCE") {
+    await logActivity({
+      action: "MACHINE_STATUS_CHANGED",
+      recordId: machineId,
+      recordLabel: `${machine.name}: ${machine.status} to MAINTENANCE`,
+      recordType: "Machine",
+      user: actor,
+    });
+  }
+
   refreshApp();
 }
 
 export async function exitMachineMaintenanceMode(machineId: string) {
-  await requirePermission("updateMachineStatus");
+  const actor = await requirePermission("updateMachineStatus");
 
-  await prisma.machine.update({
+  const machine = await prisma.machine.findUnique({
+    where: { id: machineId },
+    select: { name: true, status: true },
+  });
+
+  const updatedMachine = await prisma.machine.update({
     where: { id: machineId },
     data: { status: "AVAILABLE" },
   });
+
+  if (machine && machine.status !== "AVAILABLE") {
+    await logActivity({
+      action: "MACHINE_STATUS_CHANGED",
+      recordId: updatedMachine.id,
+      recordLabel: `${updatedMachine.name}: ${machine.status} to AVAILABLE`,
+      recordType: "Machine",
+      user: actor,
+    });
+  }
 
   refreshApp();
 }
@@ -960,24 +1176,39 @@ export async function createMachine(formData: FormData) {
 }
 
 export async function updateMachine(id: string, formData: FormData) {
-  await requirePermission("manageMachines");
+  const actor = await requirePermission("manageMachines");
+  const nextStatus = enumValue(
+    formData,
+    "status",
+    MACHINE_STATUS_OPTIONS,
+    "AVAILABLE",
+  );
+  const existingMachine = await prisma.machine.findUnique({
+    select: { name: true, status: true },
+    where: { id },
+  });
 
-  await prisma.machine.update({
+  const machine = await prisma.machine.update({
     where: { id },
     data: {
       number: intValue(formData, "number"),
       name: requiredText(formData, "name"),
       model: textValue(formData, "model"),
       serialNumber: textValue(formData, "serialNumber"),
-      status: enumValue(
-        formData,
-        "status",
-        MACHINE_STATUS_OPTIONS,
-        "AVAILABLE",
-      ),
+      status: nextStatus,
       notes: textValue(formData, "notes"),
     },
   });
+
+  if (existingMachine && existingMachine.status !== nextStatus) {
+    await logActivity({
+      action: "MACHINE_STATUS_CHANGED",
+      recordId: machine.id,
+      recordLabel: `${machine.name}: ${existingMachine.status} to ${nextStatus}`,
+      recordType: "Machine",
+      user: actor,
+    });
+  }
 
   refreshApp();
   redirect("/machines");
@@ -991,9 +1222,9 @@ export async function deleteMachine(id: string) {
 }
 
 export async function createInventoryItem(formData: FormData) {
-  await requirePermission("manageInventory");
+  const actor = await requirePermission("manageInventory");
 
-  await prisma.inventoryItem.create({
+  const item = await prisma.inventoryItem.create({
     data: {
       sku: textValue(formData, "sku"),
       name: requiredText(formData, "name"),
@@ -1008,14 +1239,27 @@ export async function createInventoryItem(formData: FormData) {
     },
   });
 
+  await logActivity({
+    action: "INVENTORY_CHANGED",
+    recordId: item.id,
+    recordLabel: `${item.name}: created with ${item.quantity} ${item.unit}`,
+    recordType: "Inventory",
+    user: actor,
+  });
+
   refreshApp();
   redirect("/inventory");
 }
 
 export async function updateInventoryItem(id: string, formData: FormData) {
-  await requirePermission("manageInventory");
+  const actor = await requirePermission("manageInventory");
 
-  await prisma.inventoryItem.update({
+  const existingItem = await prisma.inventoryItem.findUnique({
+    select: { name: true, quantity: true, unit: true },
+    where: { id },
+  });
+
+  const item = await prisma.inventoryItem.update({
     where: { id },
     data: {
       sku: textValue(formData, "sku"),
@@ -1031,14 +1275,40 @@ export async function updateInventoryItem(id: string, formData: FormData) {
     },
   });
 
+  await logActivity({
+    action: "INVENTORY_CHANGED",
+    recordId: item.id,
+    recordLabel: existingItem
+      ? `${item.name}: updated (${existingItem.quantity} ${existingItem.unit} to ${item.quantity} ${item.unit})`
+      : `${item.name}: updated`,
+    recordType: "Inventory",
+    user: actor,
+  });
+
   refreshApp();
   redirect("/inventory");
 }
 
 export async function deleteInventoryItem(id: string) {
-  await requirePermission("manageInventory");
+  const actor = await requirePermission("manageInventory");
+
+  const item = await prisma.inventoryItem.findUnique({
+    select: { name: true, quantity: true, unit: true },
+    where: { id },
+  });
 
   await prisma.inventoryItem.delete({ where: { id } });
+
+  if (item) {
+    await logActivity({
+      action: "INVENTORY_CHANGED",
+      recordId: id,
+      recordLabel: `${item.name}: deleted (${item.quantity} ${item.unit})`,
+      recordType: "Inventory",
+      user: actor,
+    });
+  }
+
   refreshApp();
 }
 
@@ -1047,7 +1317,7 @@ export async function recordInventoryMovement(
   type: (typeof INVENTORY_MOVEMENT_TYPE_OPTIONS)[number],
   formData: FormData,
 ) {
-  await requirePermission("manageInventory");
+  const actor = await requirePermission("manageInventory");
 
   const movementType = INVENTORY_MOVEMENT_TYPE_OPTIONS.includes(type)
     ? type
@@ -1086,6 +1356,14 @@ export async function recordInventoryMovement(
     }),
   ]);
 
+  await logActivity({
+    action: "INVENTORY_CHANGED",
+    recordId: item.id,
+    recordLabel: `${item.name}: ${movementType} ${actualQuantity} ${item.unit} (${item.quantity} to ${newQuantity})`,
+    recordType: "Inventory",
+    user: actor,
+  });
+
   refreshApp();
 }
 
@@ -1093,13 +1371,13 @@ export async function assignMaterialToJob(
   inventoryItemId: string,
   formData: FormData,
 ) {
-  await requirePermission("manageInventory");
+  const actor = await requirePermission("manageInventory");
 
   const jobId = requiredText(formData, "jobId");
   const quantity = Math.max(1, intValue(formData, "quantity", 1));
   const note = textValue(formData, "note");
 
-  await prisma.jobMaterial.upsert({
+  const requirement = await prisma.jobMaterial.upsert({
     where: {
       jobId_inventoryItemId: {
         jobId,
@@ -1116,15 +1394,46 @@ export async function assignMaterialToJob(
       quantity,
       note,
     },
+    include: {
+      inventoryItem: true,
+      job: true,
+    },
+  });
+
+  await logActivity({
+    action: "INVENTORY_CHANGED",
+    recordId: inventoryItemId,
+    recordLabel: `${requirement.inventoryItem.name}: assigned ${quantity} ${requirement.inventoryItem.unit} to ${requirement.job.name}`,
+    recordType: "Inventory",
+    user: actor,
   });
 
   refreshApp();
 }
 
 export async function removeMaterialRequirement(id: string) {
-  await requirePermission("manageInventory");
+  const actor = await requirePermission("manageInventory");
+
+  const requirement = await prisma.jobMaterial.findUnique({
+    include: {
+      inventoryItem: true,
+      job: true,
+    },
+    where: { id },
+  });
 
   await prisma.jobMaterial.delete({ where: { id } });
+
+  if (requirement) {
+    await logActivity({
+      action: "INVENTORY_CHANGED",
+      recordId: requirement.inventoryItemId,
+      recordLabel: `${requirement.inventoryItem.name}: removed from ${requirement.job.name}`,
+      recordType: "Inventory",
+      user: actor,
+    });
+  }
+
   refreshApp();
 }
 

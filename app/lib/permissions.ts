@@ -14,6 +14,7 @@ export type Permission =
   | "updateJobStatus"
   | "updateMachineStatus"
   | "viewDashboard"
+  | "viewActivityLogs"
   | "viewJobs"
   | "viewMachines"
   | "viewReports";
@@ -31,6 +32,7 @@ const permissionsByRole: Record<UserRole, readonly Permission[]> = {
     "updateJobStatus",
     "updateMachineStatus",
     "viewDashboard",
+    "viewActivityLogs",
     "viewJobs",
     "viewMachines",
     "viewReports",
@@ -80,6 +82,10 @@ export function canAccessPath(role: UserRole, pathname: string) {
 
   if (pathname.startsWith("/admin/backups")) {
     return can(role, "manageBackups");
+  }
+
+  if (pathname.startsWith("/admin/activity")) {
+    return can(role, "viewActivityLogs");
   }
 
   if (pathname.startsWith("/orders")) {
